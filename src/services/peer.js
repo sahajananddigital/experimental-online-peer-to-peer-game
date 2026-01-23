@@ -3,75 +3,77 @@ import { useQuizStore } from '../store/quizStore';
 class PhpRelayService {
     constructor() {
         this.baseUrl = '';
-        this.eventSource = null;
-        this.inboxSource = null;
+        this.pollInterval = null;
+        this.inboxInterval = null;
         this.roomId = null;
+        this.processedMessages = new Set();
 
-        // Configuration:
-        // Local: uses relative path (vite proxy or same server)
-        // Production: uses the specific API domain provided by user
         // Always use production API for consistency
-        // This ensures local dev (localhost) connects to the live backend, avoiding 404s
         this.baseUrl = 'https://api.sahajananddigital.in/quiz-backend/quiz-api.php';
 
         // Allow overriding via query param for testing ?api=...
         const params = new URLSearchParams(window.location.search);
         if (params.get('api')) this.baseUrl = params.get('api');
 
-        console.log("Using API Endpoint:", this.baseUrl);
+        console.log("Using API Endpoint (Polling Mode):", this.baseUrl);
     }
 
     init() {
-        // No heavy init needed for HTTP, just ensure ID exists
         const storedId = useQuizStore.getState().myId;
         if (!storedId) {
-            // Generate simple 4-digit ID
             const newId = Math.floor(1000 + Math.random() * 9000).toString();
             useQuizStore.getState().setIdentity(newId);
         }
     }
 
     // --- Host Methods ---
-
-    // Call this when user clicks "Host Game"
     startHost(roomId) {
         this.roomId = roomId;
-        console.log(`Hosting Room ${roomId} on Relay...`);
+        console.log(`Hosting Room ${roomId} (Polling Mode)...`);
 
-        if (this.inboxSource) this.inboxSource.close();
+        if (this.inboxInterval) clearInterval(this.inboxInterval);
 
-        // Listen for incoming messages from players
-        this.inboxSource = new EventSource(`${this.baseUrl}?action=stream_inbox&room=${roomId}`);
-
-        this.inboxSource.onmessage = (event) => {
+        // Polling Loop for Inbox
+        this.inboxInterval = setInterval(async () => {
             try {
-                const data = JSON.parse(event.data);
-                // console.log("Host inbox:", data);
+                const res = await fetch(`${this.baseUrl}?action=fetch_inbox&room=${roomId}`);
+                if (!res.ok) return;
+                const text = await res.text();
 
-                if (data.type === 'JOIN') {
-                    useQuizStore.getState().addPlayer(data.sender, data.name);
-                    this.broadcastState();
-                }
-                if (data.type === 'ANSWER') {
-                    useQuizStore.getState().recordAnswer(data.sender, data.answer);
-                    this.broadcastState();
-                }
-            } catch (e) {
-                console.error("Inbox Parse Error", e);
-            }
-        };
+                // Parse newline-separated JSON
+                const lines = text.split('\n');
+                lines.forEach(line => {
+                    if (!line.trim()) return;
+                    try {
+                        const wrapper = JSON.parse(line);
+                        // Robust Deduping using DB ID (guaranteed unique)
+                        const msgId = wrapper.id || (wrapper.timestamp + '_' + (wrapper.data.sender || 'anon'));
 
-        this.inboxSource.onerror = (e) => {
-            // console.warn("Inbox stream reconnecting...");
-        };
+                        // Avoid reprocessing
+                        if (this.processedMessages.has(msgId)) return;
+                        this.processedMessages.add(msgId);
 
-        // Initial broadcast to create the room file
+                        const data = wrapper.data;
+                        if (data.type === 'JOIN') {
+                            useQuizStore.getState().addPlayer(data.sender, data.name);
+                            // Auto-sync back to confirm join
+                            this.broadcastState();
+                        }
+                        if (data.type === 'ANSWER') {
+                            useQuizStore.getState().recordAnswer(data.sender, data.answer);
+                            this.broadcastState();
+                        }
+                    } catch (e) { }
+                });
+            } catch (e) { console.error("Inbox Poll Error", e); }
+        }, 800); // Poll every 800ms (Reduced frequency)
+
+        // Initial broadcast
         this.broadcastState();
     }
 
     async broadcastState() {
         if (!this.roomId) return;
-
         const state = useQuizStore.getState();
         const payload = {
             type: 'SYNC',
@@ -97,41 +99,46 @@ class PhpRelayService {
 
     // --- Client Methods ---
     join(targetRoomId, name, callback) {
-        if (this.eventSource) this.eventSource.close();
-
         this.roomId = targetRoomId;
+        console.log(`Joining Room ${targetRoomId} (Long Polling)...`);
 
-        console.log(`Connecting to Room ${targetRoomId}...`);
+        this.lastKnownTs = 0;
+        this.isPolling = true;
 
-        this.eventSource = new EventSource(`${this.baseUrl}?action=stream&room=${targetRoomId}`);
+        // Start Recursive Long Polling
+        this.startLongPolling(targetRoomId);
 
-        this.eventSource.onopen = () => {
-            console.log("Connected to Stream");
+        // Initial Join Request
+        setTimeout(() => {
             this.sendJoinRequest(name);
-
-            // CRITICAL: Update Store to switch UI from Lobby to PlayerView
             useQuizStore.getState().setRoom(targetRoomId, false);
-
             if (callback) callback(true);
-        };
+        }, 100);
+    }
 
-        this.eventSource.onmessage = (event) => {
-            try {
-                const data = JSON.parse(event.data);
-                if (data.type === 'SYNC') {
+    async startLongPolling(roomId) {
+        if (!this.isPolling) return;
+
+        try {
+            // Ask server: "Give me data IF it is newer than lastKnownTs"
+            const res = await fetch(`${this.baseUrl}?action=fetch&room=${roomId}&ts=${this.lastKnownTs}`);
+            if (res.ok) {
+                const data = await res.json();
+
+                // If we got actual data (not just 'no_change')
+                if (data.state) {
+                    this.lastKnownTs = data.timestamp; // Update TS
                     useQuizStore.getState().syncState(data.state);
                 }
-            } catch (e) {
-                console.error("Stream Parse Error", e);
             }
-        };
+        } catch (e) {
+            // Ignore network timeouts (normal for long polling)
+        }
 
-        this.eventSource.onerror = (e) => {
-            // EventSource auto-retries
-            if (this.eventSource.readyState === EventSource.CLOSED) {
-                if (callback) callback(false);
-            }
-        };
+        // Immediately poll again (Effective "Push")
+        if (this.isPolling) {
+            setTimeout(() => this.startLongPolling(roomId), 100);
+        }
     }
 
     async sendClientMessage(type, payload) {
@@ -140,24 +147,16 @@ class PhpRelayService {
             type,
             ...payload
         };
-
         try {
             await fetch(`${this.baseUrl}?action=client_msg&room=${this.roomId}`, {
                 method: 'POST',
                 body: JSON.stringify(msg)
             });
-        } catch (e) {
-            console.error("Client send failed:", e);
-        }
+        } catch (e) { console.error("Client send failed:", e); }
     }
 
-    sendJoinRequest(name) {
-        this.sendClientMessage('JOIN', { name });
-    }
-
-    sendAnswer(index) {
-        this.sendClientMessage('ANSWER', { answer: index });
-    }
+    sendJoinRequest(name) { this.sendClientMessage('JOIN', { name }); }
+    sendAnswer(index) { this.sendClientMessage('ANSWER', { answer: index }); }
 }
 
 export const peerService = new PhpRelayService();

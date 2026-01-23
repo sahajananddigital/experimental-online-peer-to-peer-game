@@ -1,220 +1,181 @@
 <?php
-// 1. CORS & Headers - MUST be first
+// 1. CORS & Headers
 header('Access-Control-Allow-Origin: *');
 header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type');
 header('Cache-Control: no-cache');
 
-// Handle Preflight
 if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
     exit(0);
 }
 
 // 2. Configuration
+$DB_FILE = __DIR__ . '/data/quiz.db';
 $MAX_PAYLOAD_SIZE = 50 * 1024; // 50KB
-$DATA_RETENTION_HOURS = 24;
-$SSE_LOOP_LIMIT = 25; // Run for 25s max to avoid 504 Timeouts (Client auto-reconnects)
+$DATA_RETENTION_HOURS = 5; // Aggressive cleanup
 
 // Ensure data directory
-$dataDir = __DIR__ . '/data';
-if (!file_exists($dataDir)) {
-    mkdir($dataDir, 0755, true);
-    file_put_contents("$dataDir/.htaccess", "Deny from all");
+if (!file_exists(dirname($DB_FILE))) {
+    mkdir(dirname($DB_FILE), 0755, true);
+    file_put_contents(dirname($DB_FILE) . "/.htaccess", "Deny from all");
 }
 
-// Garbage Collection (1% chance)
-if (rand(1, 100) === 1) {
-    foreach (glob("$dataDir/*") as $file) {
-        if (is_file($file) && (time() - filemtime($file) > $DATA_RETENTION_HOURS * 3600)) {
-            if (basename($file) !== '.htaccess')
-                unlink($file);
-        }
-    }
+// 3. SQLite Connection & Schema
+try {
+    $db = new PDO("sqlite:$DB_FILE");
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $db->setAttribute(PDO::ATTR_TIMEOUT, 5); // Wait 5s for lock
+
+    // Performance & Maintenance
+    $db->exec("PRAGMA journal_mode = WAL;"); // High Concurrency
+    $db->exec("PRAGMA auto_vacuum = FULL;"); // Auto-shrink file size
+
+    $db->exec("CREATE TABLE IF NOT EXISTS rooms (
+        room_id TEXT PRIMARY KEY, 
+        state TEXT, 
+        updated_at REAL
+    )");
+    $db->exec("CREATE TABLE IF NOT EXISTS inbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        room_id TEXT,
+        sender TEXT,
+        payload TEXT,
+        timestamp REAL,
+        created_at INTEGER
+    )");
+    $db->exec("CREATE INDEX IF NOT EXISTS idx_inbox_room ON inbox(room_id);");
+
+} catch (PDOException $e) {
+    http_response_code(500);
+    die(json_encode(['error' => 'Database Error', 'details' => $e->getMessage()]));
+}
+
+// Garbage Collection (5% chance) - Delete old rooms/messages > 5h
+if (rand(1, 20) === 1) {
+    $cutoff = time() - ($DATA_RETENTION_HOURS * 3600);
+    $db->exec("DELETE FROM rooms WHERE updated_at < $cutoff");
+    $db->exec("DELETE FROM inbox WHERE created_at < $cutoff");
 }
 
 $action = $_GET['action'] ?? '';
 $roomId = $_GET['room'] ?? '';
-// Sanitize ID
-$roomId = preg_replace('/[^a-zA-Z0-9]/', '', $roomId);
+$roomId = preg_replace('/[^a-zA-Z0-9]/', '', $roomId); // Sanitize
 
-// --- HOST: Sync State ---
+// --- ACTIONS ---
+
+// 1. HOST: Update Game State (send)
 if ($action === 'send' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$roomId) {
         http_response_code(400);
-        die(json_encode(['error' => 'No ID']));
+        die();
     }
-
     if ((int) $_SERVER['CONTENT_LENGTH'] > $MAX_PAYLOAD_SIZE) {
         http_response_code(413);
-        die(json_encode(['error' => 'Too Big']));
+        die();
     }
 
-    $file = "$dataDir/$roomId.json";
     $input = file_get_contents('php://input');
-    $data = json_decode($input, true);
-
-    if (!$data) {
+    // Validation
+    if (!json_decode($input)) {
         http_response_code(400);
         die(json_encode(['error' => 'Bad JSON']));
     }
 
-    // Atomic-ish write
-    file_put_contents($file, json_encode($data));
+    $stmt = $db->prepare("INSERT OR REPLACE INTO rooms (room_id, state, updated_at) VALUES (:id, :state, :time)");
+    $stmt->execute([':id' => $roomId, ':state' => $input, ':time' => microtime(true)]);
+
     echo json_encode(['status' => 'ok']);
     exit;
 }
 
-// --- CLIENT: Send Message ---
+// 2. CLIENT: Send Message (client_msg)
 if ($action === 'client_msg' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!$roomId) {
         http_response_code(400);
         die();
     }
 
-    $file = "$dataDir/{$roomId}_inbox.txt";
     $input = file_get_contents('php://input');
     $decoded = json_decode($input, true);
     if (!$decoded)
-        die();
+        die(); // Silent fail
 
-    $entry = json_encode(['timestamp' => microtime(true), 'data' => $decoded]) . "\n";
+    // Prevent flooding: Count messages in last 10s? (Optional, skip for simplicity)
 
-    // Rotate if big
-    if (file_exists($file) && filesize($file) > 2 * 1024 * 1024)
-        file_put_contents($file, "");
+    $stmt = $db->prepare("INSERT INTO inbox (room_id, sender, payload, timestamp, created_at) VALUES (:rid, :sender, :payload, :ts, :created)");
+    $stmt->execute([
+        ':rid' => $roomId,
+        ':sender' => $decoded['sender'] ?? 'anon',
+        ':payload' => $input,
+        ':ts' => microtime(true),
+        ':created' => time()
+    ]);
 
-    file_put_contents($file, $entry, FILE_APPEND);
     echo json_encode(['status' => 'sent']);
     exit;
 }
 
-// --- SIMPLE FETCH (POLLING) ---
-// High-performance non-blocking read for "Short Polling" architecture.
-// Best for servers with limited PHP processes (avoids thread exhaustion).
+// 3. CLIENT: Poll Game State (Long Polling / Wait-for-Change)
 if ($action === 'fetch') {
     if (!$roomId) {
         http_response_code(400);
         die();
     }
-    $file = "$dataDir/$roomId.json";
 
-    if (file_exists($file)) {
-        header('Content-Type: application/json');
-        readfile($file);
-    } else {
-        echo json_encode(['status' => 'waiting']);
+    $clientTs = isset($_GET['ts']) ? (float) $_GET['ts'] : 0;
+    $start = time();
+
+    // Wait for up to 10 seconds for a change
+    while (time() - $start < 10) {
+        // Check DB
+        $stmt = $db->prepare("SELECT state, updated_at FROM rooms WHERE room_id = :id");
+        $stmt->execute([':id' => $roomId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+
+        if ($row) {
+            // If DB has newer data than Client
+            if ($row['updated_at'] > $clientTs) {
+                header('Content-Type: application/json');
+                echo json_encode(['timestamp' => (float) $row['updated_at'], 'state' => json_decode($row['state'])]);
+                exit;
+            }
+        } else {
+            // Room doesn't exist yet, wait
+        }
+
+        // Sleep 200ms before checking again
+        usleep(200000);
     }
+
+    // Timeout (No changes)
+    echo json_encode(['status' => 'no_change']);
     exit;
 }
 
-// --- FETCH INBOX (POLLING) ---
+// 4. HOST: Poll Inbox (fetch_inbox)
 if ($action === 'fetch_inbox') {
     if (!$roomId) {
         http_response_code(400);
         die();
     }
-    $file = "$dataDir/{$roomId}_inbox.txt";
 
-    // Check checksum or just return last X lines?
-    // For polling, we might just return the whole file (it's rotated anyway)
-    // Or simpler: Client tracks "last timestamp" and we filter?
-    // Let's just return the whole file for now (simple & robust for small inboxes)
-    if (file_exists($file)) {
-        header('Content-Type: text/plain');
-        readfile($file);
+    // Fetch all messages for this room
+    // Fetch all messages for this room
+    $stmt = $db->prepare("SELECT id, payload, timestamp, sender FROM inbox WHERE room_id = :id ORDER BY id ASC");
+    $stmt->execute([':id' => $roomId]);
+    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+    header('Content-Type: text/plain');
+    foreach ($rows as $row) {
+        $wrapper = [
+            'id' => (int) $row['id'], // Unique DB ID
+            'timestamp' => (float) $row['timestamp'],
+            'data' => json_decode($row['payload'])
+        ];
+        echo json_encode($wrapper) . "\n";
     }
     exit;
 }
 
-// --- SSE STREAMS (Legacy/Fallback) ---
-if ($action === 'stream_inbox' || $action === 'stream') {
-    // Disable Buffering for Real-time
-    if (function_exists('apache_setenv'))
-        apache_setenv('no-gzip', 1);
-    ini_set('output_buffering', 'off');
-    ini_set('zlib.output_compression', false);
-
-    header('Content-Type: text/event-stream');
-    header('Connection: keep-alive');
-    header('X-Accel-Buffering: no'); // Nginx specific
-
-    // Initial heartbeat to flush headers
-    echo ": connected\n\n";
-    ob_flush();
-    flush();
-
-    if (!$roomId) {
-        echo "data: " . json_encode(['error' => 'Missing room']) . "\n\n";
-        exit;
-    }
-
-    $isInbox = ($action === 'stream_inbox');
-    $file = $isInbox ? "$dataDir/{$roomId}_inbox.txt" : "$dataDir/$roomId.json";
-
-    $lastPos = 0;
-    $lastMod = 0;
-
-    // If Inbox, start from end
-    if ($isInbox && file_exists($file))
-        $lastPos = filesize($file);
-
-    $start = time();
-
-    while (true) {
-        // Stop before timeout
-        if (time() - $start >= $SSE_LOOP_LIMIT)
-            break;
-
-        clearstatcache();
-        if (file_exists($file)) {
-            if ($isInbox) {
-                // --- INBOX LOGIC ---
-                $currentSize = filesize($file);
-                if ($currentSize < $lastPos)
-                    $lastPos = 0; // Rotated
-
-                if ($currentSize > $lastPos) {
-                    $handle = fopen($file, "r");
-                    fseek($handle, $lastPos);
-                    $newContent = fread($handle, $currentSize - $lastPos);
-                    fclose($handle);
-                    $lastPos = $currentSize;
-
-                    $lines = explode("\n", $newContent);
-                    foreach ($lines as $line) {
-                        if (trim($line)) {
-                            $p = json_decode($line, true);
-                            if ($p)
-                                echo "data: " . json_encode($p['data']) . "\n\n";
-                        }
-                    }
-                    ob_flush();
-                    flush();
-                }
-            } else {
-                // --- STATE LOGIC ---
-                $currentMod = filemtime($file);
-                if ($currentMod > $lastMod) {
-                    $lastMod = $currentMod;
-                    echo "data: " . file_get_contents($file) . "\n\n";
-                    ob_flush();
-                    flush();
-                }
-            }
-        }
-
-        // Frequent Heartbeat (every 5s) to keep connection alive
-        if ((time() - $start) % 5 == 0) {
-            echo ": hb\n\n";
-            ob_flush();
-            flush();
-        }
-
-        // 100ms polling for instant feel
-        usleep(100000);
-    }
-    exit;
-}
-
-echo json_encode(['status' => 'MindSync Optimized API']);
+echo json_encode(['status' => 'MindSync SQLite API Active']);
 ?>

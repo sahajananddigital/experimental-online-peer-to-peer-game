@@ -72,7 +72,8 @@ export default function PlayerView() {
     );
 
     const renderResult = () => {
-        const isCorrect = lastSelected === currentQuestion.correct;
+        // Use loose equality to match Store logic
+        const isCorrect = lastSelected == currentQuestion.correct;
         return (
             <motion.div
                 initial={{ scale: 0.8, opacity: 0 }}
