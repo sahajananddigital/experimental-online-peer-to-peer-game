@@ -175,6 +175,37 @@ input:focus {
     text-shadow: 0 0 5px rgba(255, 255, 255, 0.5);
 }
 
+.scoreboard {
+    position: absolute;
+    top: 60px;
+    right: 20px;
+    background: rgba(0, 0, 0, 0.5);
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    color: #fff;
+    font-size: 0.9rem;
+    text-align: right;
+    pointer-events: none;
+    z-index: 50;
+    /* Ensure visibility */
+}
+
+#music-btn {
+    pointer-events: auto;
+    min-width: 120px;
+}
+
+.score-entry {
+    margin-bottom: 5px;
+}
+
+.score-entry span {
+    color: var(--primary-color);
+    font-weight: bold;
+    margin-left: 5px;
+}
+
 #game-message {
     position: absolute;
     top: 50%;
@@ -194,4 +225,57 @@ input:focus {
 
 .hidden {
     display: none !important;
+}
+
+/* Modal */
+.modal-overlay {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.8);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 100;
+    backdrop-filter: blur(5px);
+    pointer-events: auto;
+    /* CRITICAL: Re-enable clicks inside ui-layer */
+}
+
+.modal {
+    background: var(--bg-color);
+    border: 1px solid var(--primary-color);
+    padding: 2rem;
+    border-radius: 15px;
+    text-align: center;
+    box-shadow: 0 0 30px rgba(0, 243, 255, 0.2);
+    width: 90%;
+    max-width: 500px;
+}
+
+.modal h2 {
+    color: var(--primary-color);
+    margin-bottom: 1rem;
+    font-size: 2rem;
+    text-shadow: 0 0 10px rgba(0, 243, 255, 0.5);
+}
+
+.modal p {
+    margin-bottom: 1.5rem;
+    color: #ccc;
+}
+
+.link-box {
+    display: flex;
+    gap: 10px;
+    margin-bottom: 2rem;
+}
+
+.link-box input {
+    flex-grow: 1;
+    text-align: center;
+    color: var(--primary-color);
+    border-color: var(--primary-color);
 }

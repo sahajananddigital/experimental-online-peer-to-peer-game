@@ -4,7 +4,10 @@ const CONFIG = {
     canvasHeight: window.innerHeight,
     playerRadius: 20,
     playerSpeed: 6, // Slightly faster
-    tagCooldown: 2000 // ms
+    tagCooldown: 2000, // ms
+    powerupRadius: 15,
+    powerupDuration: 5000,
+    speedBoostMult: 1.5
 };
 
 // UI Elements
@@ -18,13 +21,17 @@ const uiElements = {
     displayRoomId: document.getElementById('display-room-id'),
     playerCount: document.getElementById('player-count'),
     gameMessage: document.getElementById('game-message'),
-    copyBtn: document.getElementById('copy-btn')
+    copyBtn: document.getElementById('copy-btn'),
+    scoreboard: document.getElementById('scoreboard'),
+    musicBtn: document.getElementById('music-btn')
 };
 
 // Game State
 let gameState = {
-    players: {}, // id -> {x, y, color, isIt, id, vx, vy}
+    players: {}, // id -> {x, y, color, isIt, id, vx, vy, speedMult, score}
     particles: [], // {x, y, vx, vy, life, color}
+    powerups: [], // {id, x, y, type}
+    scores: {}, // id -> score (number)
     isHost: false,
     myId: null,
     hostId: null
@@ -41,22 +48,45 @@ const ctx = canvas.getContext('2d');
 canvas.width = CONFIG.canvasWidth;
 canvas.height = CONFIG.canvasHeight;
 
-window.addEventListener('resize', () => {
-    canvas.width = window.innerWidth;
-    canvas.height = window.innerHeight;
+// Canvas Scaling Logic
+function fitCanvas() {
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    const gameW = CONFIG.canvasWidth;
+    const gameH = CONFIG.canvasHeight;
 
-    // Only update logical bounds if we are Host or not connected yet
-    if (gameState.isHost || !hostConnection) {
+    // Determine scale to fit window
+    const scale = Math.min(winW / gameW, winH / gameH);
+
+    // Apply Internal Resolution
+    canvas.width = gameW;
+    canvas.height = gameH;
+
+    // Apply CSS Scaling (Visual)
+    canvas.style.width = `${gameW * scale}px`;
+    canvas.style.height = `${gameH * scale}px`;
+
+    // Center Canvas
+    canvas.style.position = 'absolute';
+    canvas.style.left = `${(winW - gameW * scale) / 2}px`;
+    canvas.style.top = `${(winH - gameH * scale) / 2}px`;
+}
+
+window.addEventListener('resize', () => {
+    // Host Logic: Update Internal Resolution to match their new window
+    // (Optional: Host could also have fixed res, but dynamic is fine)
+    if (gameState.isHost) {
         CONFIG.canvasWidth = window.innerWidth;
         CONFIG.canvasHeight = window.innerHeight;
+        // Broadcast new dims
+        if (gameState.isHost) broadcastState();
     }
-    // If Client, we wait for Host to send new dimensions (or we just view a smaller viewport of the large world)
-    // For this simple game, we'll let the Client see the whole world based on Host's dims, 
-    // effectively potentially zooming or panning (but here just updating CONFIG might be enough if we use it for logic).
-    // Actually, to keep it simple: Client always accepts Host's CONFIG dimensions for logic, 
-    // but canvas.width/height is for rendering. 
-    // We already handle this in handleNetworkMessage.
+
+    fitCanvas();
 });
+
+// Initial Fit
+fitCanvas();
 
 // Input Handling
 const keys = {};
@@ -102,6 +132,9 @@ function initPeer() {
         if (err.type === 'peer-unavailable') {
             uiElements.statusMsg.textContent = "Room not found or host left.";
         }
+        // Re-enable buttons so user can retry
+        uiElements.createBtn.disabled = false;
+        uiElements.joinBtn.disabled = false;
     });
 }
 
@@ -121,7 +154,39 @@ function createRoom() {
     updatePlayerCount();
 
     requestAnimationFrame(gameLoop);
+
+    // Show Invite Modal
+    showInviteModal(gameState.myId);
+
+    // Update URL Address Bar without reloading
+    const newUrl = `${window.location.protocol}//${window.location.host}${window.location.pathname}?join=${gameState.myId}`;
+    window.history.pushState({ path: newUrl }, '', newUrl);
 }
+
+function showInviteModal(roomId) {
+    const modal = document.getElementById('invite-modal');
+    const input = document.getElementById('invite-link-input');
+    const link = `${window.location.protocol}//${window.location.host}${window.location.pathname}?join=${roomId}`;
+
+    input.value = link;
+    modal.classList.remove('hidden');
+}
+
+// Modal Event Listeners
+document.getElementById('close-modal-btn').addEventListener('click', () => {
+    document.getElementById('invite-modal').classList.add('hidden');
+});
+
+document.getElementById('modal-copy-btn').addEventListener('click', () => {
+    const input = document.getElementById('invite-link-input');
+    input.select();
+    input.setSelectionRange(0, 99999); // Mobile
+    navigator.clipboard.writeText(input.value).then(() => {
+        const btn = document.getElementById('modal-copy-btn');
+        btn.textContent = "Copied!";
+        setTimeout(() => btn.textContent = "Copy", 2000);
+    });
+});
 
 function joinRoom() {
     const roomId = uiElements.joinInput.value.trim();
@@ -183,6 +248,14 @@ function handleIncomingConnection(conn) {
 function handleNetworkMessage(data) {
     if (data.type === 'state') {
         gameState.players = data.players;
+        if (data.canvasWidth) CONFIG.canvasWidth = data.canvasWidth;
+        if (data.canvasHeight) CONFIG.canvasHeight = data.canvasHeight;
+
+        // Trigger refit on dimension update
+        if (data.canvasWidth || data.canvasHeight) fitCanvas();
+
+        gameState.powerups = data.powerups || [];
+        gameState.scores = data.scores || {};
 
         // Handle particles sent by host for events? 
         // Or just let client simulate particles based on state changes (if we tracked them).
@@ -223,7 +296,9 @@ function addPlayer(id) {
         color: id === gameState.hostId ? '#00f3ff' : '#bc13fe',
         isIt: false,
         vx: 0,
-        vy: 0
+        vy: 0,
+        speedMult: 1,
+        score: 0
     };
 
     // Logic for who is IT
@@ -260,13 +335,22 @@ function removePlayer(id) {
 
 function updatePlayerCount() {
     uiElements.playerCount.textContent = `Players: ${Object.keys(gameState.players).length}`;
+    updateScoreboard();
+}
+
+function updateScoreboard() {
+    // Sort players by score
+    const sorted = Object.values(gameState.players).sort((a, b) => b.score - a.score);
+    uiElements.scoreboard.innerHTML = sorted.map(p =>
+        `<div class="score-entry">${p.id === gameState.myId ? 'YOU' : p.id.substring(0, 4)}: <span>${p.score}</span></div>`
+    ).join('');
 }
 
 function updatePlayerInput(id, inputKeys) {
     const p = gameState.players[id];
     if (!p) return;
 
-    const speed = CONFIG.playerSpeed;
+    const speed = CONFIG.playerSpeed * (p.speedMult || 1);
     // Acceleration based movement feels better, but keeping it simple/instant for network responsiveness
     p.vx = 0;
     p.vy = 0;
@@ -300,8 +384,11 @@ function updatePhysics() {
 
     // Host Collisions
     if (gameState.isHost) {
-        const tagEvent = checkCollisions();
-        if (tagEvent) events.push(tagEvent);
+
+
+        updatePowerups(events);
+        updateScores();
+
         broadcastState(events);
     }
 }
@@ -352,6 +439,71 @@ function swapRoles(tagger, victim) {
     showGameMessage("TAGGED!", '#ff0055');
 
     return { type: 'tag', x: victim.x, y: victim.y, color: '#ff0055' };
+}
+
+// --- Power-ups & Scoring ---
+
+function updateScores() {
+    // Increment score for everyone NOT IT
+    // Run every ~1 sec (approx 60 frames)
+    if (!gameState.frameTimer) gameState.frameTimer = 0;
+    gameState.frameTimer++;
+
+    if (gameState.frameTimer >= 60) {
+        gameState.frameTimer = 0;
+        for (let id in gameState.players) {
+            const p = gameState.players[id];
+            if (!p.isIt) {
+                p.score = (p.score || 0) + 1;
+            }
+        }
+    }
+}
+
+function updatePowerups(events) {
+    // Spawn Chance
+    if (gameState.powerups.length < 3 && Math.random() < 0.005) {
+        spawnPowerup();
+    }
+
+    // Check Collisions
+    for (let i = gameState.powerups.length - 1; i >= 0; i--) {
+        const pup = gameState.powerups[i];
+        for (let id in gameState.players) {
+            const p = gameState.players[id];
+            const dx = p.x - pup.x;
+            const dy = p.y - pup.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+
+            if (dist < CONFIG.playerRadius + CONFIG.powerupRadius) {
+                applyPowerup(p, pup);
+                gameState.powerups.splice(i, 1);
+                events.push({ type: 'pup_collect', x: pup.x, y: pup.y });
+                break; // Only one player collects
+            }
+        }
+    }
+}
+
+function spawnPowerup() {
+    gameState.powerups.push({
+        id: Date.now(),
+        x: Math.random() * (CONFIG.canvasWidth - 100) + 50,
+        y: Math.random() * (CONFIG.canvasHeight - 100) + 50,
+        type: 'speed'
+    });
+}
+
+function applyPowerup(player, pup) {
+    if (pup.type === 'speed') {
+        player.speedMult = CONFIG.speedBoostMult;
+        showGameMessage("SPEED BOOST!", "#ffff00");
+        setTimeout(() => {
+            if (gameState.players[player.id]) {
+                gameState.players[player.id].speedMult = 1;
+            }
+        }, CONFIG.powerupDuration);
+    }
 }
 
 // --- Visuals & Particles ---
@@ -451,16 +603,111 @@ function gameLoop() {
         updatePhysics();
     } else {
         if (hostConnection && hostConnection.open) {
-            hostConnection.send({ type: 'input', keys: keys });
+            hostConnection.send({ type: 'input', keys: keys, id: gameState.myId });
         }
     }
 
     updateParticles();
     draw();
+    drawPowerups(); // New render
     requestAnimationFrame(gameLoop);
 }
 
+function drawPowerups() {
+    gameState.powerups.forEach(pup => {
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = "#ffff00";
+        ctx.fillStyle = "#ffff00";
+        ctx.beginPath();
+        ctx.arc(pup.x, pup.y, CONFIG.powerupRadius, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+
+        ctx.stroke();
+    });
+}
+
+// --- Audio System ---
+let audioCtx;
+let isMusicPlaying = false;
+let oscillators = [];
+
+function toggleMusic() {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    if (isMusicPlaying) {
+        stopMusic();
+        uiElements.musicBtn.textContent = "🎵 Music: OFF";
+        uiElements.musicBtn.classList.remove('primary');
+        uiElements.musicBtn.classList.add('secondary');
+    } else {
+        startMusic();
+        uiElements.musicBtn.textContent = "🎵 Music: ON";
+        uiElements.musicBtn.classList.remove('secondary');
+        uiElements.musicBtn.classList.add('primary');
+    }
+    isMusicPlaying = !isMusicPlaying;
+}
+
+function startMusic() {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+
+    // Bass Drone (Low Freq)
+    const bass = createOscillator(55, 'sawtooth', 0.1); // A1
+    const sub = createOscillator(27.5, 'sine', 0.3);    // A0
+
+    // Rhythm Loop (Simple pulse)
+    const beatInterval = setInterval(() => {
+        if (!isMusicPlaying) clearInterval(beatInterval);
+        else playKick();
+    }, 500);
+
+    oscillators.push(bass, sub);
+}
+
+function stopMusic() {
+    oscillators.forEach(o => {
+        try { o.stop(); } catch (e) { }
+    });
+    oscillators = [];
+}
+
+function createOscillator(freq, type, vol) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+
+    gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+
+    return osc;
+}
+
+function playKick() {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+
+    osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+
+    gain.gain.setValueAtTime(0.5, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.5);
+
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.5);
+}
+
 // --- Event Listeners ---
+
+uiElements.musicBtn.addEventListener('click', toggleMusic);
 
 uiElements.createBtn.addEventListener('click', createRoom);
 uiElements.joinBtn.addEventListener('click', joinRoom);
