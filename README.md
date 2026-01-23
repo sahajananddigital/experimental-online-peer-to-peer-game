@@ -6,7 +6,7 @@ Host interactive quizzes with premium visual flair, custom questions, and a gene
 ## 🌟 Key Features
 
 ### 🎮 Gameplay
--   **Serverless P2P**: No backend required. The Host's browser acts as the game server.
+-   **Hybrid P2P**: Uses a lightweight PHP relay for state synchronization.
 -   **Host Dashboard**: Live leaderboard, buzzer tracking, and game controls.
 -   **Player Experience**: Mobile-responsive UI with haptic-like animations and instant feedback.
 -   **Custom Quizzes**: Import your own questions via **CSV**.
@@ -74,13 +74,37 @@ npm run build
 
 ---
 
-## 🏗️ Architecture
+### 🛠️ Architecture (Hybrid P2P)
+-   **Frontend**: React 19 + Vite (Hosted on GitHub Pages)
+-   **Backend**: Minimal PHP API (`quiz-api.php`) for signaling and state synchronization.
+-   **Data Sync**: Polling-based architecture (Logic in `peer.js` + `quiz-api.php`).
+-   **Audio**: Web Audio API (Oscillators/Gain Nodes, no external assets).
 
--   **Frontend**: React 19 + Vite
--   **Styling**: Tailwind CSS + Framer Motion
--   **State Management**: Zustand (with Persistence)
--   **Networking**: PeerJS (WebRTC Data Channels)
--   **Audio**: Web Audio API (Oscillators/Gain Nodes, no external assets)
+---
+
+## 🚀 Getting Started
+
+### Prerequisites
+-   Node.js (v18+)
+-   A PHP Server (Apache/Nginx/XAMPP) for `quiz-api.php`.
+
+### Installation
+```bash
+git clone https://github.com/sahajananddigital/online-peer-to-peer-quiz.git
+cd online-peer-to-peer-quiz
+npm install
+```
+
+### Backend Setup (Crucial!)
+1.  Create a file named `quiz-api.php` on your PHP server (e.g., `https://your-site.com/quiz-api.php`).
+2.  Copy the code from [BACKEND_SETUP.md](./BACKEND_SETUP.md).
+3.  Update `src/services/peer.js` to point to your API URL.
+
+### Development
+```bash
+npm run dev
+# Opens http://localhost:5173
+```
 
 ## 📄 License
 
