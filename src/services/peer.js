@@ -59,6 +59,10 @@ class PhpRelayService {
                             // Auto-sync back to confirm join
                             this.broadcastState();
                         }
+                        if (data.type === 'LEAVE') {
+                            useQuizStore.getState().removePlayer(data.sender);
+                            this.broadcastState();
+                        }
                         if (data.type === 'ANSWER') {
                             useQuizStore.getState().recordAnswer(data.sender, data.answer);
                             this.broadcastState();
@@ -66,7 +70,7 @@ class PhpRelayService {
                     } catch (e) { }
                 });
             } catch (e) { console.error("Inbox Poll Error", e); }
-        }, 800); // Poll every 800ms (Reduced frequency)
+        }, 3000); // Poll every 3s (Reduced frequency)
 
         // Initial broadcast
         this.broadcastState();
@@ -121,14 +125,16 @@ class PhpRelayService {
 
         try {
             // Ask server: "Give me data IF it is newer than lastKnownTs"
-            const res = await fetch(`${this.baseUrl}?action=fetch&room=${roomId}&ts=${this.lastKnownTs}`);
+            const res = await fetch(`${this.baseUrl}?action=fetch&room=${roomId}&ts=${this.lastKnownTs}&_=${Date.now()}`);
             if (res.ok) {
                 const data = await res.json();
 
                 // If we got actual data (not just 'no_change')
                 if (data.state) {
                     this.lastKnownTs = data.timestamp; // Update TS
-                    useQuizStore.getState().syncState(data.state);
+                    if (data.state.state) {
+                        useQuizStore.getState().syncState(data.state.state);
+                    }
                 }
             }
         } catch (e) {
@@ -156,6 +162,7 @@ class PhpRelayService {
     }
 
     sendJoinRequest(name) { this.sendClientMessage('JOIN', { name }); }
+    sendLeaveRequest() { this.sendClientMessage('LEAVE', {}); }
     sendAnswer(index) { this.sendClientMessage('ANSWER', { answer: index }); }
 }
 

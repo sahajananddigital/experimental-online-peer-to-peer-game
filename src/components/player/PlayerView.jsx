@@ -12,30 +12,41 @@ export default function PlayerView() {
     const myId = useQuizStore(s => s.myId);
     const myData = useQuizStore(s => s.players[myId]);
 
-    const [hasAnswered, setHasAnswered] = useState(false);
-    const [lastSelected, setLastSelected] = useState(null);
+    // Persistent UI State
+    const { uiState, setUISelection } = useQuizStore();
 
-    // Reset state on new question
+    // Derived State
+    const currentText = currentQuestion?.text || '';
+    const isSameQuestion = uiState.forQuestionText === currentText;
+
+    const lastSelected = isSameQuestion ? uiState.lastSelected : null;
+    const hasAnswered = lastSelected !== null;
+
+
+
+    // Play Sound Effect separately to avoid state locking issues
     useEffect(() => {
-        if (phase === 'reading') {
-            setHasAnswered(false);
-            setLastSelected(null);
-        }
         if (phase === 'result' && hasAnswered) {
-            if (lastSelected === currentQuestion.correct) {
+            if (lastSelected == currentQuestion.correct) {
                 audio.playCorrect();
             } else {
                 audio.playWrong();
             }
         }
-    }, [phase, currentQuestion]);
+    }, [phase]); // Run only when phase changes to result
 
     const submitAnswer = (idx) => {
         if (hasAnswered) return;
         peerService.sendAnswer(idx);
-        setHasAnswered(true);
-        setLastSelected(idx);
+        setUISelection(idx, currentText);
         audio.playTone(600, 'sine', 0.1);
+    };
+
+    const handleLeave = () => {
+        if (confirm("Are you sure you want to leave?")) {
+            peerService.sendLeaveRequest();
+            useQuizStore.getState().leaveGame();
+        }
     };
 
     // --- Content Renders ---
@@ -90,6 +101,15 @@ export default function PlayerView() {
                 <div className="text-2xl text-white/90 font-mono bg-black/20 px-6 py-2 rounded-full">
                     {isCorrect ? '+100 pts' : 'Better luck next time'}
                 </div>
+                <div className="mt-4 text-xl">
+                    correct answer: <span className="font-bold text-yellow-300">{currentQuestion.options[currentQuestion.correct]}</span>
+                </div>
+                {!isCorrect && (
+                    <div className="text-sm mt-1 opacity-75">
+                        You chose: {currentQuestion.options[lastSelected]}
+                    </div>
+                )}
+
             </motion.div>
         );
     };
@@ -128,7 +148,7 @@ export default function PlayerView() {
                         {myData?.score || 0} pts
                     </div>
                     <button
-                        onClick={() => useQuizStore.getState().leaveGame()}
+                        onClick={handleLeave}
                         className="text-xs text-red-400 border border-red-500/50 px-3 py-1 rounded hover:bg-red-500/20 transition"
                     >
                         Leave

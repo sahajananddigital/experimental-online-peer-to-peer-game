@@ -29,10 +29,31 @@ export const useQuizStore = create(
             setTimer: (enabled) => set({ timerEnabled: enabled }),
             setTimeLeft: (time) => set({ timeLeft: time }),
 
-            // Host Actions
-            addPlayer: (id, name) => set((state) => ({
-                players: { ...state.players, [id]: { name, score: 0, lastAnswer: null } }
+            // Client UI State (Persist across remounts)
+            uiState: { lastSelected: null, forQuestionText: '' },
+            setUISelection: (idx, text) => set((state) => ({
+                uiState: { lastSelected: idx, forQuestionText: text }
             })),
+
+            // Host Actions
+            addPlayer: (id, name) => set((state) => {
+                const existing = state.players[id];
+                return {
+                    players: {
+                        ...state.players,
+                        [id]: {
+                            name,
+                            score: existing ? existing.score : 0,
+                            lastAnswer: null
+                        }
+                    }
+                };
+            }),
+            removePlayer: (id) => set((state) => {
+                const newPlayers = { ...state.players };
+                delete newPlayers[id];
+                return { players: newPlayers };
+            }),
 
             questions: [], // Array of { text, options, correct }
 
