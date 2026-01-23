@@ -82,8 +82,8 @@ export const useQuizStore = create(
                 // PREVENT DOUBLE SCORING
                 if (state.buzzers.includes(playerId)) return {};
 
-                // Check correctness (Host logic)
-                const isCorrect = answerIndex === state.currentQuestion.correct;
+                // Check correctness (Host logic) - Use loose equality to handle "1" vs 1
+                const isCorrect = answerIndex == state.currentQuestion.correct;
                 const points = isCorrect ? 100 : 0;
 
                 return {

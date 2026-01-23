@@ -6,24 +6,43 @@ import DocsModal from './DocsModal';
 export default function Lobby() {
     const [name, setName] = useState('');
     const [hostId, setHostId] = useState('');
+    const [status, setStatus] = useState('idle'); // idle, connecting, connected, error
     const [showDocs, setShowDocs] = useState(false);
     const myId = useQuizStore(s => s.myId);
 
     const startHost = () => {
         useQuizStore.getState().setRoom(myId, true);
         useQuizStore.getState().setName('Host');
+        // Start listening to the PHP inbox for this room
+        peerService.startHost(myId);
     };
 
-    // Auto-fill Host ID from URL
+    // Auto-fill Host ID from URL and ensure Peer is ready
     React.useEffect(() => {
+        // Force init if missing (fixes first-load issue)
+        if (!useQuizStore.getState().myId) {
+            peerService.init();
+        }
+
         const params = new URLSearchParams(window.location.search);
         const joinId = params.get('join');
         if (joinId) setHostId(joinId);
     }, []);
 
     const joinGame = () => {
-        peerService.join(hostId, name);
-        useQuizStore.getState().setName(name);
+        const cleanId = hostId.trim();
+        if (!cleanId) return;
+
+        setStatus('connecting');
+        peerService.join(cleanId, name, (success) => {
+            if (success) {
+                setStatus('connected');
+                useQuizStore.getState().setName(name);
+            } else {
+                setStatus('error');
+                setTimeout(() => setStatus('idle'), 3000);
+            }
+        });
     };
 
     return (
@@ -44,9 +63,21 @@ export default function Lobby() {
                 </h1>
 
                 <div className="space-y-6">
-                    <div className="bg-slate-900 p-4 rounded-lg text-center">
+                    <div className="bg-slate-900 p-4 rounded-lg text-center relative group">
                         <p className="text-slate-400 text-sm mb-1">Your ID</p>
-                        <p className="font-mono text-emerald-400 text-lg">{myId || 'Connecting...'}</p>
+                        <p className="font-mono text-emerald-400 text-lg break-all">{myId || 'Connecting...'}</p>
+                        <button
+                            onClick={() => {
+                                if (confirm("Generate new ID? This will disconnect you.")) {
+                                    useQuizStore.getState().setIdentity(null);
+                                    window.location.reload();
+                                }
+                            }}
+                            className="absolute top-2 right-2 text-xs text-slate-500 hover:text-red-400 opacity-0 group-hover:opacity-100 transition"
+                            title="Reset Identity"
+                        >
+                            ↻ New ID
+                        </button>
                     </div>
 
                     <div className="flex gap-4">
@@ -81,12 +112,19 @@ export default function Lobby() {
                             value={hostId}
                             onChange={e => setHostId(e.target.value)}
                         />
+
+                        {status === 'error' && (
+                            <div className="text-red-400 text-sm text-center font-bold">
+                                ❌ Connection Failed. Check ID.
+                            </div>
+                        )}
+
                         <button
                             onClick={joinGame}
-                            disabled={!myId || !name || !hostId}
-                            className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-lg font-bold transition disabled:opacity-50"
+                            disabled={!myId || !name || !hostId || status === 'connecting'}
+                            className={`w-full py-3 rounded-lg font-bold transition disabled:opacity-50 ${status === 'connecting' ? 'bg-yellow-600 animate-pulse' : 'bg-emerald-600 hover:bg-emerald-700'} text-white`}
                         >
-                            Join Game
+                            {status === 'connecting' ? 'Connecting...' : 'Join Game'}
                         </button>
                     </div>
                 </div>

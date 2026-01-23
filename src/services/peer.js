@@ -1,74 +1,81 @@
-import Peer from 'peerjs';
 import { useQuizStore } from '../store/quizStore';
 
-class PeerService {
+class PhpRelayService {
     constructor() {
-        this.peer = null;
-        this.connections = []; // Host conns
-        this.hostConn = null;  // Client conn
+        this.baseUrl = '';
+        this.eventSource = null;
+        this.inboxSource = null;
+        this.roomId = null;
+
+        // Configuration:
+        // Local: uses relative path (vite proxy or same server)
+        // Production: uses the specific API domain provided by user
+        // Always use production API for consistency
+        // This ensures local dev (localhost) connects to the live backend, avoiding 404s
+        this.baseUrl = 'https://api.sahajananddigital.in/quiz-backend/quiz-api.php';
+
+        // Allow overriding via query param for testing ?api=...
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('api')) this.baseUrl = params.get('api');
+
+        console.log("Using API Endpoint:", this.baseUrl);
     }
 
     init() {
-        if (this.peer && !this.peer.destroyed) return; // Already initialized
-
+        // No heavy init needed for HTTP, just ensure ID exists
         const storedId = useQuizStore.getState().myId;
-
-        // Robust ICE Configuration for better NAT traversal
-        const peerConfig = {
-            config: {
-                iceServers: [
-                    { urls: 'stun:stun.l.google.com:19302' },
-                    { urls: 'stun:global.stun.twilio.com:3478' }
-                ]
-            }
-        };
-
-        this.peer = storedId ? new Peer(storedId, peerConfig) : new Peer(peerConfig);
-
-        this.peer.on('open', (id) => {
-            console.log("My Peer ID:", id);
-            useQuizStore.getState().setIdentity(id);
-
-            // If I am a client reconnecting, checking if I need to rejoin logic could go here
-            // But usually the UI component will trigger join based on stored roomId
-        });
-
-        this.peer.on('error', (err) => {
-            console.error("Peer Error:", err);
-
-            // Handle common connection errors
-            if (err.type === 'unavailable-id') {
-                useQuizStore.getState().setIdentity(null);
-                this.peer = new Peer(peerConfig); // Retry
-            } else if (err.type === 'peer-unavailable') {
-                alert("❌ Connection Failed: Host not found. Check the ID and try again.");
-            } else if (err.type === 'network' || err.type === 'disconnected') {
-                alert("⚠ Network Issue: You lost connection to the server.");
-            }
-        });
-
-        // Host Listener
-        this.peer.on('connection', (conn) => {
-            this.connections.push(conn);
-            conn.on('open', () => {
-                console.log('Client connected:', conn.peer);
-            });
-            conn.on('data', (data) => this.handleDataHost(data, conn));
-        });
-    }
-
-    // Generic Broadcast
-    broadcast(data) {
-        this.connections.forEach(c => {
-            if (c.open) c.send(data);
-        });
+        if (!storedId) {
+            // Generate simple 4-digit ID
+            const newId = Math.floor(1000 + Math.random() * 9000).toString();
+            useQuizStore.getState().setIdentity(newId);
+        }
     }
 
     // --- Host Methods ---
-    broadcastState() {
+
+    // Call this when user clicks "Host Game"
+    startHost(roomId) {
+        this.roomId = roomId;
+        console.log(`Hosting Room ${roomId} on Relay...`);
+
+        if (this.inboxSource) this.inboxSource.close();
+
+        // Listen for incoming messages from players
+        this.inboxSource = new EventSource(`${this.baseUrl}?action=stream_inbox&room=${roomId}`);
+
+        this.inboxSource.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+                // console.log("Host inbox:", data);
+
+                if (data.type === 'JOIN') {
+                    useQuizStore.getState().addPlayer(data.sender, data.name);
+                    this.broadcastState();
+                }
+                if (data.type === 'ANSWER') {
+                    useQuizStore.getState().recordAnswer(data.sender, data.answer);
+                    this.broadcastState();
+                }
+            } catch (e) {
+                console.error("Inbox Parse Error", e);
+            }
+        };
+
+        this.inboxSource.onerror = (e) => {
+            // console.warn("Inbox stream reconnecting...");
+        };
+
+        // Initial broadcast to create the room file
+        this.broadcastState();
+    }
+
+    async broadcastState() {
+        if (!this.roomId) return;
+
         const state = useQuizStore.getState();
         const payload = {
             type: 'SYNC',
+            timestamp: Date.now(),
             state: {
                 phase: state.phase,
                 players: state.players,
@@ -76,47 +83,81 @@ class PeerService {
                 buzzers: state.buzzers
             }
         };
-        this.broadcast(payload);
-    }
 
-    handleDataHost(data, conn) {
-        if (data.type === 'JOIN') {
-            useQuizStore.getState().addPlayer(conn.peer, data.name);
-            this.broadcastState();
-        }
-        if (data.type === 'ANSWER') {
-            useQuizStore.getState().recordAnswer(conn.peer, data.answer);
-            this.broadcastState();
+        try {
+            await fetch(`${this.baseUrl}?action=send&room=${this.roomId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+        } catch (e) {
+            console.error("Broadcast failed:", e);
         }
     }
 
     // --- Client Methods ---
-    join(hostId, name) {
-        if (!this.peer) {
-            console.log("Peer not ready, initializing...");
-            this.init();
-        }
+    join(targetRoomId, name, callback) {
+        if (this.eventSource) this.eventSource.close();
 
-        if (!this.peer || this.peer.destroyed) {
-            console.error("Peer failed to initialize");
-            return;
-        }
+        this.roomId = targetRoomId;
 
-        this.hostConn = this.peer.connect(hostId);
-        this.hostConn.on('open', () => {
-            useQuizStore.getState().setRoom(hostId, false);
-            this.hostConn.send({ type: 'JOIN', name });
-        });
-        this.hostConn.on('data', (data) => {
-            if (data.type === 'SYNC') {
-                useQuizStore.getState().syncState(data.state);
+        console.log(`Connecting to Room ${targetRoomId}...`);
+
+        this.eventSource = new EventSource(`${this.baseUrl}?action=stream&room=${targetRoomId}`);
+
+        this.eventSource.onopen = () => {
+            console.log("Connected to Stream");
+            this.sendJoinRequest(name);
+
+            // CRITICAL: Update Store to switch UI from Lobby to PlayerView
+            useQuizStore.getState().setRoom(targetRoomId, false);
+
+            if (callback) callback(true);
+        };
+
+        this.eventSource.onmessage = (event) => {
+            try {
+                const data = JSON.parse(event.data);
+                if (data.type === 'SYNC') {
+                    useQuizStore.getState().syncState(data.state);
+                }
+            } catch (e) {
+                console.error("Stream Parse Error", e);
             }
-        });
+        };
+
+        this.eventSource.onerror = (e) => {
+            // EventSource auto-retries
+            if (this.eventSource.readyState === EventSource.CLOSED) {
+                if (callback) callback(false);
+            }
+        };
+    }
+
+    async sendClientMessage(type, payload) {
+        const msg = {
+            sender: useQuizStore.getState().myId,
+            type,
+            ...payload
+        };
+
+        try {
+            await fetch(`${this.baseUrl}?action=client_msg&room=${this.roomId}`, {
+                method: 'POST',
+                body: JSON.stringify(msg)
+            });
+        } catch (e) {
+            console.error("Client send failed:", e);
+        }
+    }
+
+    sendJoinRequest(name) {
+        this.sendClientMessage('JOIN', { name });
     }
 
     sendAnswer(index) {
-        if (this.hostConn) this.hostConn.send({ type: 'ANSWER', answer: index });
+        this.sendClientMessage('ANSWER', { answer: index });
     }
 }
 
-export const peerService = new PeerService();
+export const peerService = new PhpRelayService();
