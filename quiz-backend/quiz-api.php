@@ -50,6 +50,7 @@ try {
     die(json_encode(['error' => 'Database Error', 'details' => $e->getMessage()]));
 }
 
+
 // Garbage Collection (5% chance) - Delete old rooms/messages > 5h
 if (rand(1, 20) === 1) {
     $cutoff = time() - ($DATA_RETENTION_HOURS * 3600);
