@@ -44,8 +44,18 @@ canvas.height = CONFIG.canvasHeight;
 window.addEventListener('resize', () => {
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
-    CONFIG.canvasWidth = window.innerWidth;
-    CONFIG.canvasHeight = window.innerHeight;
+
+    // Only update logical bounds if we are Host or not connected yet
+    if (gameState.isHost || !hostConnection) {
+        CONFIG.canvasWidth = window.innerWidth;
+        CONFIG.canvasHeight = window.innerHeight;
+    }
+    // If Client, we wait for Host to send new dimensions (or we just view a smaller viewport of the large world)
+    // For this simple game, we'll let the Client see the whole world based on Host's dims, 
+    // effectively potentially zooming or panning (but here just updating CONFIG might be enough if we use it for logic).
+    // Actually, to keep it simple: Client always accepts Host's CONFIG dimensions for logic, 
+    // but canvas.width/height is for rendering. 
+    // We already handle this in handleNetworkMessage.
 });
 
 // Input Handling
@@ -58,9 +68,16 @@ window.addEventListener('keyup', (e) => keys[e.key] = false);
 function initPeer() {
     peer = new Peer(); // Auto-generate ID
 
+    uiElements.statusMsg.textContent = "Connecting to network...";
+    uiElements.createBtn.disabled = true;
+    uiElements.joinBtn.disabled = true;
+
     peer.on('open', (id) => {
         gameState.myId = id;
         console.log('My Peer ID:', id);
+        uiElements.statusMsg.textContent = "Ready! Peer ID generated.";
+        uiElements.createBtn.disabled = false;
+        uiElements.joinBtn.disabled = false;
 
         // Auto-join if URL param exists
         const urlParams = new URLSearchParams(window.location.search);
@@ -89,6 +106,10 @@ function initPeer() {
 }
 
 function createRoom() {
+    if (!gameState.myId) {
+        uiElements.statusMsg.textContent = "Error: Network not ready yet. Wait a moment.";
+        return;
+    }
     gameState.isHost = true;
     gameState.hostId = gameState.myId;
 
@@ -455,3 +476,11 @@ uiElements.copyBtn.addEventListener('click', () => {
 
 // Start
 initPeer();
+
+// --- Export for Testing ---
+window.GameLogic = {
+    checkCollisions: checkCollisions,
+    handleTag: handleTag,
+    swapRoles: swapRoles,
+    setGameState: (state) => { gameState = state; } // Helper for tests
+};

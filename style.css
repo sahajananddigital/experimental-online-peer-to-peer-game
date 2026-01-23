@@ -107,6 +107,15 @@ input:focus {
     transition: all 0.3s;
 }
 
+.btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+    box-shadow: none !important;
+    background: #333 !important;
+    color: #888 !important;
+    border-color: #555 !important;
+}
+
 .btn.primary {
     background: var(--primary-color);
     color: #000;
