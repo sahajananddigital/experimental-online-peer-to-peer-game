@@ -74,11 +74,22 @@ export default function PlayerView() {
     const renderResult = () => {
         const isCorrect = lastSelected === currentQuestion.correct;
         return (
-            <div className={`flex-grow flex flex-col items-center justify-center ${isCorrect ? 'bg-green-600' : 'bg-red-600'}`}>
-                <div className="text-8xl mb-4">{isCorrect ? '✅' : '❌'}</div>
-                <h1 className="text-4xl font-extrabold mb-2">{isCorrect ? 'Correct!' : 'Wrong'}</h1>
-                <div className="text-xl opacity-80">{isCorrect ? '+100 pts' : 'Better luck next time'}</div>
-            </div>
+            <motion.div
+                initial={{ scale: 0.8, opacity: 0 }}
+                animate={{ scale: 1, opacity: 1 }}
+                className={`flex-grow flex flex-col items-center justify-center ${isCorrect ? 'bg-green-600' : 'bg-red-600'}`}
+            >
+                <motion.div
+                    animate={{ rotate: isCorrect ? [0, 10, -10, 0] : [0, 5, -5, 0] }}
+                    className="text-9xl mb-6 filter drop-shadow-lg"
+                >
+                    {isCorrect ? '✅' : '❌'}
+                </motion.div>
+                <h1 className="text-5xl font-extrabold mb-4 text-white drop-shadow-md">{isCorrect ? 'Correct!' : 'Wrong'}</h1>
+                <div className="text-2xl text-white/90 font-mono bg-black/20 px-6 py-2 rounded-full">
+                    {isCorrect ? '+100 pts' : 'Better luck next time'}
+                </div>
+            </motion.div>
         );
     };
 
@@ -90,12 +101,18 @@ export default function PlayerView() {
     );
 
     const renderGameOver = () => (
-        <div className="flex-grow flex flex-col items-center justify-center bg-slate-900">
-            <h1 className="text-4xl font-extrabold mb-4 text-yellow-400">GAME OVER</h1>
-            <div className="text-6xl mb-4">🏁</div>
-            <div className="text-2xl">Final Score</div>
-            <div className="text-5xl font-mono text-emerald-400 my-4">{myData?.score || 0}</div>
-            <p className="text-slate-500">Thanks for playing!</p>
+        <div className="flex-grow flex flex-col items-center justify-center bg-transparent backdrop-blur-sm">
+            <motion.h1
+                initial={{ y: -50 }} animate={{ y: 0 }}
+                className="text-5xl font-extrabold mb-8 text-transparent bg-clip-text bg-gradient-to-r from-yellow-400 to-orange-500"
+            >
+                GAME OVER
+            </motion.h1>
+            <div className="text-8xl mb-8 animate-bounce">🏁</div>
+            <div className="flex flex-col items-center bg-slate-800/80 p-8 rounded-2xl border border-slate-700 shadow-2xl">
+                <div className="text-xl text-slate-400 uppercase tracking-widest mb-2">Final Score</div>
+                <div className="text-6xl font-mono font-bold text-emerald-400">{myData?.score || 0}</div>
+            </div>
         </div>
     );
 

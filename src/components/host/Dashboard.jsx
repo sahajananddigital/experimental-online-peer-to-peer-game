@@ -1,14 +1,16 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuizStore } from '../../store/quizStore';
 import { peerService } from '../../services/peer';
 import { audio } from '../../services/audio';
 import confetti from 'canvas-confetti';
+import DocsModal from '../shared/DocsModal';
 
 const SHAPES = ['▲', '◆', '●', '■'];
 const COLORS = ['bg-red-500', 'bg-blue-500', 'bg-yellow-500', 'bg-green-500'];
 
 export default function Dashboard() {
     const { players, phase, currentQuestion, buzzers, timerEnabled, timeLeft, questions } = useQuizStore();
+    const [showDocs, setShowDocs] = useState(false);
 
     useEffect(() => {
         if (phase === 'leaderboard') {
@@ -105,7 +107,6 @@ export default function Dashboard() {
                 if (!line) continue;
 
                 // Simple CSV parse (assumes no commas in fields for MVP, or robust regex needed?)
-                // For MVP let's assume standard CSV.
                 const parts = line.split(',');
                 if (parts.length >= 6) {
                     const text = parts[0];
@@ -129,12 +130,19 @@ export default function Dashboard() {
 
     return (
         <div className="min-h-screen bg-slate-900 text-white p-6 grid grid-cols-1 md:grid-cols-4 gap-6 font-sans">
+            {showDocs && <DocsModal onClose={() => setShowDocs(false)} />}
+
             {/* Sidebar */}
             <div className="md:col-span-1 bg-slate-800 rounded-xl p-4 border border-slate-700 flex flex-col gap-4">
 
                 {/* Lobby Controls */}
                 <div className="flex flex-col gap-2">
-                    <h3 className="text-xl font-bold text-emerald-400">Settings</h3>
+                    <div className="flex justify-between items-center">
+                        <h3 className="text-xl font-bold text-emerald-400">Settings</h3>
+                        <button onClick={() => setShowDocs(true)} className="text-xs bg-slate-700 hover:bg-slate-600 px-2 py-1 rounded border border-slate-600">
+                            📖 Docs
+                        </button>
+                    </div>
                     <button onClick={downloadSampleCSV} className="text-xs text-blue-400 hover:underline text-left">
                         ⬇ Download CSV Sample
                     </button>
@@ -339,5 +347,4 @@ export default function Dashboard() {
             </div>
         </div>
     );
-
 }

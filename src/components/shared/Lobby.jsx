@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
 import { useQuizStore } from '../../store/quizStore';
 import { peerService } from '../../services/peer';
+import DocsModal from './DocsModal';
 
 export default function Lobby() {
     const [name, setName] = useState('');
     const [hostId, setHostId] = useState('');
+    const [showDocs, setShowDocs] = useState(false);
     const myId = useQuizStore(s => s.myId);
 
     const startHost = () => {
@@ -25,7 +27,17 @@ export default function Lobby() {
     };
 
     return (
-        <div className="flex flex-col items-center justify-center min-h-screen bg-slate-900 text-white font-sans p-4">
+        <div className="flex flex-col items-center justify-center min-h-screen bg-slate-900 text-white font-sans p-4 relative">
+            {/* Docs Button */}
+            <button
+                onClick={() => setShowDocs(true)}
+                className="absolute top-4 right-4 px-4 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-full text-sm font-bold shadow-lg transition flex items-center gap-2"
+            >
+                <span>📖</span> <span className="hidden sm:inline">Docs / मदद</span>
+            </button>
+
+            {showDocs && <DocsModal onClose={() => setShowDocs(false)} />}
+
             <div className="max-w-md w-full bg-slate-800 p-8 rounded-xl shadow-2xl border border-slate-700">
                 <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400 mb-8 text-center">
                     MindSync Trivia

@@ -44,10 +44,16 @@ class PeerService {
         });
     }
 
+    // Generic Broadcast
+    broadcast(data) {
+        this.connections.forEach(c => {
+            if (c.open) c.send(data);
+        });
+    }
+
     // --- Host Methods ---
     broadcastState() {
         const state = useQuizStore.getState();
-        // Send relevant parts 
         const payload = {
             type: 'SYNC',
             state: {
@@ -57,7 +63,7 @@ class PeerService {
                 buzzers: state.buzzers
             }
         };
-        this.connections.forEach(c => c.open && c.send(payload));
+        this.broadcast(payload);
     }
 
     handleDataHost(data, conn) {
