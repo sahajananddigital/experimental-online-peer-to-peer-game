@@ -12,9 +12,18 @@ class PeerService {
         if (this.peer && !this.peer.destroyed) return; // Already initialized
 
         const storedId = useQuizStore.getState().myId;
-        // If we have a stored ID, try to reuse it (Host recovery)
-        // Otherwise, PeerJS generates a new one
-        this.peer = storedId ? new Peer(storedId) : new Peer();
+
+        // Robust ICE Configuration for better NAT traversal
+        const peerConfig = {
+            config: {
+                iceServers: [
+                    { urls: 'stun:stun.l.google.com:19302' },
+                    { urls: 'stun:global.stun.twilio.com:3478' }
+                ]
+            }
+        };
+
+        this.peer = storedId ? new Peer(storedId, peerConfig) : new Peer(peerConfig);
 
         this.peer.on('open', (id) => {
             console.log("My Peer ID:", id);
@@ -26,11 +35,15 @@ class PeerService {
 
         this.peer.on('error', (err) => {
             console.error("Peer Error:", err);
-            // If ID is taken (rare race condition or zombie connection), 
-            // fallback to new ID or alert user
+
+            // Handle common connection errors
             if (err.type === 'unavailable-id') {
-                useQuizStore.getState().setIdentity(null); // Clear invalid ID
-                this.peer = new Peer(); // Retry with new random ID
+                useQuizStore.getState().setIdentity(null);
+                this.peer = new Peer(peerConfig); // Retry
+            } else if (err.type === 'peer-unavailable') {
+                alert("❌ Connection Failed: Host not found. Check the ID and try again.");
+            } else if (err.type === 'network' || err.type === 'disconnected') {
+                alert("⚠ Network Issue: You lost connection to the server.");
             }
         });
 
