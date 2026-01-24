@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuizStore } from '../../store/quizStore';
 import { peerService } from '../../services/peer';
 import DocsModal from './DocsModal';
+import { APP_CONFIG } from '../../config';
 
 export default function Lobby() {
     const [name, setName] = useState('');
@@ -59,7 +60,7 @@ export default function Lobby() {
 
             <div className="max-w-md w-full bg-slate-800 p-8 rounded-xl shadow-2xl border border-slate-700">
                 <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-blue-400 to-emerald-400 mb-8 text-center">
-                    MindSync Trivia
+                    {APP_CONFIG.APP_NAME}
                 </h1>
 
                 <div className="space-y-6">

@@ -4,6 +4,7 @@ import { peerService } from '../../services/peer';
 import { audio } from '../../services/audio';
 import confetti from 'canvas-confetti';
 import DocsModal from '../shared/DocsModal';
+import { APP_CONFIG } from '../../config';
 
 const SHAPES = ['▲', '◆', '●', '■'];
 const COLORS = ['bg-red-500', 'bg-blue-500', 'bg-yellow-500', 'bg-green-500'];
@@ -91,6 +92,37 @@ export default function Dashboard() {
         a.click();
     };
 
+    // Manual Report Download
+    const downloadFullReport = () => {
+        const playersList = Object.values(players);
+        if (playersList.length === 0) return;
+
+        // Headers
+        const questionHeaders = questions.map((q, i) => `Q${i + 1}: ${q.text.replace(/,/g, '')}`).join(',');
+        const headers = `Rank,Name,Score,Date,${questionHeaders}\n`;
+
+        // Rows
+        const rows = playersList
+            .sort((a, b) => b.score - a.score)
+            .map((p, i) => {
+                const dateStr = new Date().toLocaleString();
+                // Map answers to text options
+                const answersStr = questions.map(q => {
+                    const ansIdx = p.history ? p.history[q.text] : undefined;
+                    return ansIdx !== undefined ? `"${q.options[ansIdx]}"` : "N/A";
+                }).join(',');
+
+                return `${i + 1},${p.name},${p.score},"${dateStr}",${answersStr}`;
+            }).join('\n');
+
+        const blob = new Blob([headers + rows], { type: 'text/csv' });
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `QuizReport_${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.csv`;
+        a.click();
+    };
+
     const handleFileUpload = (e) => {
         const file = e.target.files[0];
         if (!file) return;
@@ -106,7 +138,8 @@ export default function Dashboard() {
                 const line = lines[i].trim();
                 if (!line) continue;
 
-                // Simple CSV parse (assumes no commas in fields for MVP, or robust regex needed?)
+                // Simple CSV parse
+                // Handle quotes? For now simple split
                 const parts = line.split(',');
                 if (parts.length >= 6) {
                     const text = parts[0];
@@ -187,12 +220,25 @@ export default function Dashboard() {
                         ⚠ New Game (New ID)
                     </button>
 
-                    <button
-                        onClick={() => useQuizStore.getState().setTimer(!timerEnabled)}
-                        className={`w-full py-2 text-sm rounded border transition ${timerEnabled ? 'bg-blue-600 border-blue-500' : 'bg-slate-700 border-slate-600 text-slate-400'}`}
-                    >
-                        {timerEnabled ? '⏱ Timer ON (15s)' : '⏱ Timer OFF'}
-                    </button>
+                    <div className="flex gap-2 mb-2">
+                        <button
+                            onClick={() => useQuizStore.getState().setTimer(!timerEnabled)}
+                            className={`flex-grow py-2 text-sm rounded border transition ${timerEnabled ? 'bg-blue-600 border-blue-500' : 'bg-slate-700 border-slate-600 text-slate-400'}`}
+                        >
+                            {timerEnabled ? '⏱ ON' : '⏱ OFF'}
+                        </button>
+                        {timerEnabled && (
+                            <input
+                                type="number"
+                                min="5"
+                                max="120"
+                                className="w-16 bg-slate-700 border border-slate-600 rounded text-center text-white text-sm focus:outline-none focus:border-blue-500"
+                                value={useQuizStore.getState().timerDuration}
+                                onChange={(e) => useQuizStore.getState().setTimerDuration(parseInt(e.target.value) || 15)}
+                                title="Seconds per question"
+                            />
+                        )}
+                    </div>
 
                     <button
                         onClick={() => {
@@ -236,8 +282,10 @@ export default function Dashboard() {
             <div className="md:col-span-3 flex flex-col gap-6">
                 {/* Controls */}
                 <div className="bg-slate-800 rounded-xl p-4 border border-slate-700 flex justify-between items-center">
-                    <div className="text-xl font-bold">MindSync Control</div>
+                    <div className="text-xl font-bold">{APP_CONFIG.APP_NAME} Control</div>
                     <div className="flex gap-2">
+
+
                         {phase !== 'lobby' && (
                             <button
                                 onClick={handleNext}
@@ -245,7 +293,7 @@ export default function Dashboard() {
                             >
                                 {phase === 'reading' ? 'Show Results' :
                                     phase === 'result' ? 'Show Leaderboard' :
-                                        phase === 'leaderboard' ? 'Next...' :
+                                        phase === 'leaderboard' ? 'Next Question' :
                                             phase === 'gameover' ? 'Back to Lobby' : 'Next'}
                             </button>
                         )}
@@ -338,9 +386,32 @@ export default function Dashboard() {
                             <div className="text-5xl font-extrabold text-white mb-8">
                                 {Object.values(players).sort((a, b) => b.score - a.score)[0]?.name || 'Nobody'}
                             </div>
-                            <div className="text-xl text-slate-400">
+                            <div className="text-xl text-slate-400 mb-6">
                                 Score: {Object.values(players).sort((a, b) => b.score - a.score)[0]?.score || 0}
                             </div>
+
+                            <button
+                                onClick={downloadFullReport}
+                                className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 rounded-full font-bold text-lg shadow-lg flex items-center gap-2 mx-auto"
+                            >
+                                ⬇ Download Report (CSV)
+                            </button>
+
+                            <button
+                                onClick={() => {
+                                    if (confirm("Close Room and Cleanup Data? This cannot be undone.")) {
+                                        // Delete from Server
+                                        peerService.deleteRoom();
+
+                                        // Reset Host
+                                        useQuizStore.getState().resetGame();
+                                        window.location.reload();
+                                    }
+                                }}
+                                className="mt-6 px-8 py-3 bg-red-600 hover:bg-red-700 rounded-full font-bold text-lg shadow-lg flex items-center gap-2 mx-auto"
+                            >
+                                🏁 Finish & Close Room
+                            </button>
                         </div>
                     )}
                 </div>

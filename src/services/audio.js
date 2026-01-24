@@ -46,7 +46,14 @@ class AudioService {
             { name: 'Raag Kalavati', sequence: ['S', 'G', 'P', 'D', 'n', 'S2', '.', 'n', 'D', 'P', 'G', 'S', '.', 'G', 'P', 'D'] },
             { name: 'Raag Vrindavani Sarang', sequence: ['S', 'R', 'm', 'P', 'N', 'S2', '.', 'n', 'P', 'm', 'R', 'S', '.', 'N', 'P', 'm'] },
             { name: 'Raag Madhuwanti', sequence: ['N', 'S', 'g', 'M', 'P', 'N', 'S2', '.', 'N', 'P', 'M', 'g', 'R', 'S', '.', '_'] },
-            { name: 'Raag Kedar', sequence: ['S', 'm', '.', 'm', 'P', 'D', 'P', 'M', 'D', 'P', 'm', '.', 'S', 'R', 'S', '.'] }
+            { name: 'Raag Kedar', sequence: ['S', 'm', '.', 'm', 'P', 'D', 'P', 'M', 'D', 'P', 'm', '.', 'S', 'R', 'S', '.'] },
+
+            // --- SWAMINARAYAN KIRTANS ---
+            { name: 'Kirtan: Mare Gher Avjo', sequence: ['S', 'R', 'G', 'G', 'G', '.', 'R', 'G', 'm', 'g', 'R', 'S', '.', 'N', 'S', '.'] },
+            { name: 'Kirtan: Re Sagpan Harivar Nu', sequence: ['P', 'P', 'D', 'P', 'm', 'G', 'R', 'G', 'P', '.', 'D', 'P', 'm', 'G', 'R', '.'] },
+            { name: 'Kirtan: Sarvopari (Akshar)', sequence: ['S', 'g', 'P', 'd', 'n', 'S2', '.', 'n', 'd', 'P', 'm', 'g', 'R', 'S', '.', '.'] },
+            { name: 'Kirtan: Mogro (Phool)', sequence: ['S', 'R', 'm', 'P', 'D', 'n', 'D', 'P', 'm', 'G', 'R', 'S', '.', 'n', 'D', '.'] },
+            { name: 'Kirtan: Hari Vina', sequence: ['P', 'n', 'S2', 'G2', 'R2', 'S2', 'n', 'P', 'm', 'P', 'n', 'D', 'P', '.', 'm', 'g'] }
         ];
 
         this.currentBandishIndex = 0;
@@ -112,57 +119,71 @@ class AudioService {
             if (btn) btn.innerText = '🎵 ' + this.getCurrentInfo();
 
             this.startRaagaCycle();
-        }, 15000);
+        }, 60000);
     }
 
     playMelodyNote(noteKey, time, duration) {
         const freq = this.NOTES[noteKey];
         if (!freq) return;
 
-        const osc1 = this.ctx.createOscillator();
-        const osc2 = this.ctx.createOscillator();
-        const mainGain = this.ctx.createGain();
+        // Rich Organ Synthesis
+        // Layer 1: Fundamental (Triangle) - The "Body"
+        // Layer 2: Octave Up (Sine) - The "Shine"
+        // Layer 3: Sub Octave (Sine) - The "Bass" (Low volume)
+
+        const createOsc = (f, type, vol) => {
+            const osc = this.ctx.createOscillator();
+            const g = this.ctx.createGain();
+            osc.frequency.setValueAtTime(f, time);
+            osc.type = type;
+            g.gain.setValueAtTime(0, time);
+            // Quick Attack
+            g.gain.linearRampToValueAtTime(vol, time + 0.05);
+            // Full Sustain with slight fade
+            g.gain.setValueAtTime(vol * 0.9, time + duration - 0.1);
+            // Smooth Release
+            g.gain.linearRampToValueAtTime(0, time + duration + 0.2); // Longer release for reverb feel
+
+            osc.connect(g);
+            return { osc, g };
+        };
+
+        const layer1 = createOsc(freq, 'triangle', 0.4);
+        const layer2 = createOsc(freq * 2, 'sine', 0.05); // Reduced High Shine (was 0.15)
+        const layer3 = createOsc(freq / 2, 'triangle', 0.15); // Boosted Bass (was 0.1)
+
+        // TREMOLO (The "Leslie Speaker" effect)
+        // LFO modulating the amplitude
+        const lfo = this.ctx.createOscillator();
+        const lfoGain = this.ctx.createGain();
+
+        lfo.frequency.value = 6.0; // 6Hz wobble
+        lfo.type = 'sine';
+        lfoGain.gain.value = 800; // Tremolo depth
+
+        // Main filter for warmth - LOWERED CUTOFF
         const filter = this.ctx.createBiquadFilter();
-
-        // SINGLE STABLE TONE: Organ/Shehnai Hybrid
-        // Matches the "Amazing" sound from before
-        osc1.type = 'triangle';
-        osc2.type = 'sawtooth';
-
-        osc1.frequency.setValueAtTime(freq, time);
-        osc2.frequency.setValueAtTime(freq, time);
-
-        // Slow Attack/Release for Thehrav
-        mainGain.gain.setValueAtTime(0, time);
-        mainGain.gain.linearRampToValueAtTime(0.25, time + 0.1);
-        mainGain.gain.setValueAtTime(0.25, time + duration - 0.1);
-        mainGain.gain.linearRampToValueAtTime(0, time + duration);
-
-        // Mix
-        const osc1Gain = this.ctx.createGain();
-        osc1Gain.gain.value = 0.8; // Mostly Triangle (Smooth)
-
-        const osc2Gain = this.ctx.createGain();
-        osc2Gain.gain.value = 0.15; // Hint of Sawtooth (Reed)
-
-        osc1.connect(osc1Gain); osc1Gain.connect(filter);
-        osc2.connect(osc2Gain); osc2Gain.connect(filter);
-
-        // LowPass Filter to remove harshness
         filter.type = 'lowpass';
-        filter.frequency.value = 1400;
+        filter.frequency.setValueAtTime(1200, time); // Lower frequency (was 2000) for softer sound
 
-        filter.connect(mainGain);
-        mainGain.connect(this.masterGain);
+        // Connect layers to Filter
+        layer1.g.connect(filter);
+        layer2.g.connect(filter);
+        layer3.g.connect(filter);
 
-        osc1.start(time); osc2.start(time);
-        osc1.stop(time + duration); osc2.stop(time + duration);
+        filter.connect(this.masterGain);
+
+        // Start All
+        [layer1, layer2, layer3].forEach(l => {
+            l.osc.start(time);
+            l.osc.stop(time + duration + 0.2);
+        });
     }
 
     playSequencer() {
         if (!this.isMusicPlaying) return;
 
-        const beatTime = 0.333; // 180 BPM
+        const beatTime = 0.4; // 150 BPM
         const melody = this.BANDISHES[this.currentBandishIndex].sequence;
 
         let noteKey = melody[this.currentNoteIndex];

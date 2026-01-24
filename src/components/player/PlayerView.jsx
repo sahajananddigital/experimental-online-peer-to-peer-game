@@ -49,6 +49,18 @@ export default function PlayerView() {
         }
     };
 
+    // Auto-Redirect on Host Reset
+    useEffect(() => {
+        // If Host resets the game (phase goes to lobby) while we are in gameover/result
+        // Or simply if we are 'joined' but the room state implies a new lobby we aren't part of?
+        // Simpler: If the Host clicks "New Game", they disappear. 
+        // If Host clicks "Back to Lobby", phase becomes 'lobby'.
+        if (phase === 'lobby' && myData?.score > 0) {
+            // We were in a game (score > 0), now it's lobby. Host reset!
+            useQuizStore.getState().leaveGame();
+        }
+    }, [phase, myData]);
+
     // --- Content Renders ---
 
     const renderLobby = () => (
@@ -134,6 +146,14 @@ export default function PlayerView() {
                 <div className="text-xl text-slate-400 uppercase tracking-widest mb-2">Final Score</div>
                 <div className="text-6xl font-mono font-bold text-emerald-400">{myData?.score || 0}</div>
             </div>
+
+            <motion.button
+                initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 2 }}
+                onClick={() => useQuizStore.getState().leaveGame()}
+                className="mt-8 px-8 py-3 bg-white/10 hover:bg-white/20 border border-white/20 rounded-full font-bold text-lg transition-colors"
+            >
+                Back to Menu
+            </motion.button>
         </div>
     );
 

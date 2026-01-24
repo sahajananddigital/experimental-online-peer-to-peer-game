@@ -116,6 +116,23 @@ if ($action === 'client_msg' && $_SERVER['REQUEST_METHOD'] === 'POST') {
     exit;
 }
 
+// 2.5 HOST: Cleanup Room (cleanup)
+if ($action === 'cleanup') {
+    if (!$roomId) {
+        http_response_code(400);
+        die();
+    }
+
+    $stmt = $db->prepare("DELETE FROM rooms WHERE room_id = :id");
+    $stmt->execute([':id' => $roomId]);
+
+    $stmt = $db->prepare("DELETE FROM inbox WHERE room_id = :id");
+    $stmt->execute([':id' => $roomId]);
+
+    echo json_encode(['status' => 'cleaned']);
+    exit;
+}
+
 // 3. CLIENT: Poll Game State (Long Polling / Wait-for-Change)
 if ($action === 'fetch') {
     if (!$roomId) {
@@ -124,25 +141,31 @@ if ($action === 'fetch') {
     }
 
     $clientTs = isset($_GET['ts']) ? (float) $_GET['ts'] : 0;
+    $wait = isset($_GET['wait']) ? (int) $_GET['wait'] : 1;
     $start = time();
 
     // Wait for up to 10 seconds for a change
-    while (time() - $start < 10) {
+    while (true) {
         // Check DB
         $stmt = $db->prepare("SELECT state, updated_at FROM rooms WHERE room_id = :id");
         $stmt->execute([':id' => $roomId]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($row) {
-            // If DB has newer data than Client
             if ($row['updated_at'] > $clientTs) {
                 header('Content-Type: application/json');
                 echo json_encode(['timestamp' => (float) $row['updated_at'], 'state' => json_decode($row['state'])]);
                 exit;
             }
-        } else {
-            // Room doesn't exist yet, wait
         }
+
+        // Short Polling Mode: Exit immediately if no new data
+        if ($wait === 0)
+            break;
+
+        // Long Polling Mode: Wait up to 10s
+        if (time() - $start > 10)
+            break;
 
         // Sleep 200ms before checking again
         usleep(200000);
@@ -154,29 +177,41 @@ if ($action === 'fetch') {
 }
 
 // 4. HOST: Poll Inbox (fetch_inbox)
+// 4. HOST: Poll Inbox (Long Polling)
 if ($action === 'fetch_inbox') {
     if (!$roomId) {
         http_response_code(400);
         die();
     }
 
-    // Fetch all messages for this room
-    // Fetch all messages for this room
-    $stmt = $db->prepare("SELECT id, payload, timestamp, sender FROM inbox WHERE room_id = :id ORDER BY id ASC");
-    $stmt->execute([':id' => $roomId]);
-    $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+    $lastId = (int) ($_GET['last_id'] ?? 0);
+    $start = time();
 
-    header('Content-Type: text/plain');
-    foreach ($rows as $row) {
-        $wrapper = [
-            'id' => (int) $row['id'], // Unique DB ID
-            'timestamp' => (float) $row['timestamp'],
-            'data' => json_decode($row['payload'])
-        ];
-        echo json_encode($wrapper) . "\n";
+    // Loop for ~25s
+    while (time() - $start < 25) {
+        $stmt = $db->prepare("SELECT id, payload, timestamp, sender FROM inbox WHERE room_id = :id AND id > :lid ORDER BY id ASC");
+        $stmt->execute([':id' => $roomId, ':lid' => $lastId]);
+        $rows = $stmt->fetchAll(PDO::FETCH_ASSOC);
+
+        if ($rows) {
+            header('Content-Type: text/plain');
+            foreach ($rows as $row) {
+                $wrapper = [
+                    'id' => (int) $row['id'],
+                    'timestamp' => (float) $row['timestamp'],
+                    'data' => json_decode($row['payload'])
+                ];
+                echo json_encode($wrapper) . "\n";
+            }
+            exit;
+        }
+
+        usleep(500000); // 500ms
     }
+    // Timeout
+    echo "";
     exit;
 }
 
-echo json_encode(['status' => 'MindSync SQLite API Active']);
+echo json_encode(['status' => 'Sahajanand Quiz SQLite API Active']);
 ?>

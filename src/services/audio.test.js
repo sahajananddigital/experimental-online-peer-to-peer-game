@@ -4,6 +4,38 @@ import { audio } from './audio';
 describe('AudioService', () => {
     beforeEach(() => {
         audio.stopMusic();
+
+        // Manually replace ctx with a fresh spy-enabled mock
+        audio.ctx = {
+            state: 'running',
+            createGain: vi.fn(() => ({
+                connect: vi.fn(),
+                gain: {
+                    value: 0,
+                    setValueAtTime: vi.fn(),
+                    linearRampToValueAtTime: vi.fn(),
+                    exponentialRampToValueAtTime: vi.fn()
+                }
+            })),
+            createOscillator: vi.fn(() => ({
+                type: '',
+                frequency: { setValueAtTime: vi.fn() },
+                connect: vi.fn(),
+                start: vi.fn(),
+                stop: vi.fn()
+            })),
+            createBiquadFilter: vi.fn(() => ({
+                type: '',
+                frequency: { setValueAtTime: vi.fn() },
+                connect: vi.fn()
+            })),
+            resume: vi.fn(),
+            destination: {}
+        };
+
+        // We must re-create masterGain because it depends on ctx
+        audio.masterGain = audio.ctx.createGain();
+
         vi.clearAllMocks();
     });
 

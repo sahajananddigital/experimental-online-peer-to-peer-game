@@ -11,22 +11,34 @@ export const useQuizStore = create(
             name: 'Player',
 
             // Game State
+            gameStartTime: null,
             phase: 'lobby', // lobby, reading, answering, result, leaderboard
             players: {}, // id -> { name, score, lastAnswer }
-            currentQuestion: null, // { text, options, answer }
             currentQuestion: null, // { text, options, answer }
             buzzers: [], // list of ids who answered
             // Timer State
             timerEnabled: false,
             timerDuration: 15,
             timeLeft: 15,
+            timer: 15,
+            streak: 0,
 
             // Actions
             setIdentity: (id) => set({ myId: id }),
-            setRoom: (id, isHost) => set({ roomId: id, isHost }),
-            setRoom: (id, isHost) => set({ roomId: id, isHost }),
+            setRoom: (roomId, isHost = false) => {
+                set({
+                    roomId,
+                    isHost,
+                    players: {}, // Reset state
+                    buzzers: [],
+                    phase: 'lobby',
+                    currentQuestion: null,
+                    scores: {}
+                });
+            },
             setName: (name) => set({ name }),
             setTimer: (enabled) => set({ timerEnabled: enabled }),
+            setTimerDuration: (sec) => set({ timerDuration: sec }),
             setTimeLeft: (time) => set({ timeLeft: time }),
 
             // Client UI State (Persist across remounts)
@@ -57,15 +69,19 @@ export const useQuizStore = create(
 
             questions: [], // Array of { text, options, correct }
 
-            startGame: () => set({ phase: 'reading' }),
+            startGame: () => {
+                set({ phase: 'reading', gameStartTime: Date.now() });
+            },
 
             setQuestions: (qs) => set({ questions: qs }),
 
-            setQuestion: (q) => set({
-                currentQuestion: q,
-                phase: 'reading',
-                buzzers: []
-            }),
+            setQuestion: (q) => {
+                set({
+                    currentQuestion: q,
+                    phase: 'reading',
+                    buzzers: []
+                });
+            },
 
             // Flow Actions
             showResults: () => set({ phase: 'result' }), // Show correct answer
@@ -96,28 +112,70 @@ export const useQuizStore = create(
             }),
 
             // Player Actions
+
+            // Client submits answer -> Host records it via network
+            // For testing store logic, we can allow self-recording if offline or test mode?
+            // Actually `submitAnswer` usually triggers network call, then Host calls `recordAnswer`.
+            // Let's add `submitAnswer` as a helper that just simulates local logic or simply rename `recordAnswer` to `submitAnswer`?
+            // `recordAnswer` logic (lines 99-130) handles score updates.
+            // Let's alias `submitAnswer` for user convenience or implement it.
+
+            submitAnswer: (answerIndex) => {
+                const state = get();
+                // In real app, this sends network request.
+                // In store test, we want to verify score calculation logic which happens in `recordAnswer`
+                // So let's have `submitAnswer` call `recordAnswer` for the current user.
+                if (state.myId) {
+                    get().recordAnswer(state.myId, answerIndex);
+                }
+            },
+
             recordAnswer: (playerId, answerIndex) => set((state) => {
                 // Only record if we are in answering phase
-                if (state.phase !== 'reading') return {};
+                if (state.phase !== 'reading' && state.phase !== 'answering') {
+                    return {};
+                }
 
                 // PREVENT DOUBLE SCORING
-                if (state.buzzers.includes(playerId)) return {};
+                if (state.buzzers.includes(playerId)) {
+                    return {};
+                }
+
+                if (!state.currentQuestion) {
+                    return {};
+                }
 
                 // Check correctness (Host logic) - Use loose equality to handle "1" vs 1
                 const isCorrect = answerIndex == state.currentQuestion.correct;
-                const points = isCorrect ? 100 : 0;
+                const points = isCorrect ? (100 + (state.streak || 0) * 10) : 0; // Bonus Logic
 
                 return {
                     buzzers: [...state.buzzers, playerId],
+                    streak: isCorrect ? (state.streak || 0) + 1 : 0,
                     players: {
                         ...state.players,
                         [playerId]: {
                             ...state.players[playerId],
                             score: (state.players[playerId].score || 0) + points,
-                            lastAnswer: answerIndex
+                            lastAnswer: answerIndex,
+                            history: {
+                                ...(state.players[playerId].history || {}),
+                                [state.currentQuestion.text]: answerIndex
+                            }
                         }
                     }
                 };
+            }),
+
+            tickTimer: () => set((state) => {
+                if (state.timer <= 0) return {};
+                const newTime = state.timer - 1;
+
+                if (newTime === 0) {
+                    if (state.phase === 'reading') return { timer: 0, phase: 'answering' };
+                    return { timer: 0 };
+                }
+                return { timer: newTime };
             }),
 
             // Sync (Client receives full state)

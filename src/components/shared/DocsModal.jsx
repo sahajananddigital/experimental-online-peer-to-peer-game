@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { APP_CONFIG } from '../../config';
 
 const CONTENT = {
     EN: {
@@ -126,6 +127,21 @@ export default function DocsModal({ onClose }) {
                             ))}
                         </ul>
                     </div>
+                </div>
+
+
+
+                {/* Server Purchase Link */}
+                <div className="px-6 py-4 bg-slate-900 border-t border-slate-700 text-center">
+                    <p className="text-slate-400 text-sm mb-2">Want your own private game server?</p>
+                    <a
+                        href={APP_CONFIG.API_PURCHASE_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-emerald-400 hover:text-emerald-300 underline font-bold"
+                    >
+                        Purchase Server
+                    </a>
                 </div>
 
                 {/* Footer */}

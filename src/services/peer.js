@@ -1,4 +1,5 @@
 import { useQuizStore } from '../store/quizStore';
+import { APP_CONFIG } from '../config';
 
 class PhpRelayService {
     constructor() {
@@ -9,13 +10,14 @@ class PhpRelayService {
         this.processedMessages = new Set();
 
         // Always use production API for consistency
-        this.baseUrl = 'https://api.sahajananddigital.in/quiz-backend/quiz-api.php';
+        this.baseUrl = APP_CONFIG.DEFAULT_API_URL;
 
         // Allow overriding via query param for testing ?api=...
         const params = new URLSearchParams(window.location.search);
         if (params.get('api')) this.baseUrl = params.get('api');
 
         console.log("Using API Endpoint (Polling Mode):", this.baseUrl);
+        this.currentPollSessionId = 0; // Track active polling session
     }
 
     init() {
@@ -29,34 +31,50 @@ class PhpRelayService {
     // --- Host Methods ---
     startHost(roomId) {
         this.roomId = roomId;
-        console.log(`Hosting Room ${roomId} (Polling Mode)...`);
+        console.log(`Hosting Room ${roomId} (Long Polling Mode)...`);
 
-        if (this.inboxInterval) clearInterval(this.inboxInterval);
+        this.isHostPolling = true;
+        this.lastInboxId = 0;
 
-        // Polling Loop for Inbox
-        this.inboxInterval = setInterval(async () => {
-            try {
-                const res = await fetch(`${this.baseUrl}?action=fetch_inbox&room=${roomId}`);
-                if (!res.ok) return;
+        // Start new host session
+        this.currentPollSessionId++;
+        const mySessionId = this.currentPollSessionId;
+
+        this.pollInboxLoop(roomId, mySessionId);
+
+        // Initial broadcast
+        this.broadcastState();
+    }
+
+    async pollInboxLoop(roomId, sessionId) {
+        // Stop if this session is no longer active
+        if (!this.isHostPolling || sessionId !== this.currentPollSessionId) return;
+
+        try {
+            // Long poll - wait for new messages > lastInboxId
+            const res = await fetch(`${this.baseUrl}?action=fetch_inbox&room=${roomId}&last_id=${this.lastInboxId}&_=${Date.now()}`);
+            if (res.ok) {
                 const text = await res.text();
-
                 // Parse newline-separated JSON
                 const lines = text.split('\n');
                 lines.forEach(line => {
                     if (!line.trim()) return;
                     try {
                         const wrapper = JSON.parse(line);
-                        // Robust Deduping using DB ID (guaranteed unique)
-                        const msgId = wrapper.id || (wrapper.timestamp + '_' + (wrapper.data.sender || 'anon'));
 
-                        // Avoid reprocessing
+                        // Update tracking ID to the latest message we received
+                        if (wrapper.id && wrapper.id > this.lastInboxId) {
+                            this.lastInboxId = wrapper.id;
+                        }
+
+                        // Robust Deduping using DB ID
+                        const msgId = wrapper.id || (wrapper.timestamp + '_' + (wrapper.data.sender || 'anon'));
                         if (this.processedMessages.has(msgId)) return;
                         this.processedMessages.add(msgId);
 
                         const data = wrapper.data;
                         if (data.type === 'JOIN') {
                             useQuizStore.getState().addPlayer(data.sender, data.name);
-                            // Auto-sync back to confirm join
                             this.broadcastState();
                         }
                         if (data.type === 'LEAVE') {
@@ -69,11 +87,17 @@ class PhpRelayService {
                         }
                     } catch (e) { }
                 });
-            } catch (e) { console.error("Inbox Poll Error", e); }
-        }, 3000); // Poll every 3s (Reduced frequency)
+            }
+        } catch (e) { console.error("Inbox Poll Error", e); }
 
-        // Initial broadcast
-        this.broadcastState();
+        // Immediately poll again (effective loop)
+        if (this.isHostPolling && sessionId === this.currentPollSessionId) {
+            // Dynamic Host Polling
+            const phase = useQuizStore.getState().phase;
+            const interval = (phase === 'gameover') ? 10000 : 100; // 10s if game over, else 100ms
+
+            setTimeout(() => this.pollInboxLoop(roomId, sessionId), interval);
+        }
     }
 
     async broadcastState() {
@@ -109,8 +133,12 @@ class PhpRelayService {
         this.lastKnownTs = 0;
         this.isPolling = true;
 
+        // Start new client session
+        this.currentPollSessionId++;
+        const mySessionId = this.currentPollSessionId;
+
         // Start Recursive Long Polling
-        this.startLongPolling(targetRoomId);
+        this.startLongPolling(targetRoomId, mySessionId);
 
         // Initial Join Request
         setTimeout(() => {
@@ -120,16 +148,16 @@ class PhpRelayService {
         }, 100);
     }
 
-    async startLongPolling(roomId) {
-        if (!this.isPolling) return;
+    async startLongPolling(roomId, sessionId) {
+        // STRICT CHECK: If session ID changed, STOP immediately
+        if (!this.isPolling || sessionId !== this.currentPollSessionId) return;
 
         try {
-            // Ask server: "Give me data IF it is newer than lastKnownTs"
-            const res = await fetch(`${this.baseUrl}?action=fetch&room=${roomId}&ts=${this.lastKnownTs}&_=${Date.now()}`);
+            // Short Polling (wait=0) to prevent PHP process exhaustion
+            const res = await fetch(`${this.baseUrl}?action=fetch&room=${roomId}&ts=${this.lastKnownTs}&wait=0&_=${Date.now()}`);
             if (res.ok) {
                 const data = await res.json();
 
-                // If we got actual data (not just 'no_change')
                 if (data.state) {
                     this.lastKnownTs = data.timestamp; // Update TS
                     if (data.state.state) {
@@ -138,12 +166,39 @@ class PhpRelayService {
                 }
             }
         } catch (e) {
-            // Ignore network timeouts (normal for long polling)
+            // Ignore network errors
         }
 
-        // Immediately poll again (Effective "Push")
-        if (this.isPolling) {
-            setTimeout(() => this.startLongPolling(roomId), 100);
+        // Determine polling speed based on Game Phase to reduce load
+        const phase = useQuizStore.getState().phase;
+
+        // Stop Polling completely if Game Over
+        // User requested: "All user goto main screen".
+        // To detect the "Reset" signal from Host, we MUST poll, but very slowly.
+        if (phase === 'gameover') {
+            interval = 6000;
+        }
+
+        // Base Interval
+        let interval = 4000; // Default 4s (Reduced from 2s)
+
+        // Slower polling during static phases
+        if (phase === 'lobby' || phase === 'result' || phase === 'leaderboard') {
+            interval = 5000; // 5s
+        }
+
+        // Faster polling ONLY when we need to catch the next question start
+        // But even then, 3s is safe for 100 users
+        if (phase === 'reading') {
+            interval = 3000;
+        }
+
+        // Add Random Jitter (0-1000ms) to prevent "Thundering Herd"
+        interval += Math.random() * 1000;
+
+        // Poll again ONLY if ID matches
+        if (this.isPolling && sessionId === this.currentPollSessionId) {
+            setTimeout(() => this.startLongPolling(roomId, sessionId), interval);
         }
     }
 
@@ -164,6 +219,15 @@ class PhpRelayService {
     sendJoinRequest(name) { this.sendClientMessage('JOIN', { name }); }
     sendLeaveRequest() { this.sendClientMessage('LEAVE', {}); }
     sendAnswer(index) { this.sendClientMessage('ANSWER', { answer: index }); }
+
+    // Host: clean up DB on finish
+    async deleteRoom() {
+        if (!this.roomId) return;
+        try {
+            await fetch(`${this.baseUrl}?action=cleanup&room=${this.roomId}`);
+            console.log("Room cleaned up");
+        } catch (e) { console.error("Cleanup failed", e); }
+    }
 }
 
 export const peerService = new PhpRelayService();
